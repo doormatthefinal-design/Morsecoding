@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PH-CIVILIAN OPEN BAND</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script src="https://cdn.pubnub.com/sdk/javascript/pubnub.7.2.2.min.js"></script>
+    <style>
+        :root { --neon: #00ff41; --bg: #050505; }
+        body { background: var(--bg); color: var(--neon); font-family: 'JetBrains Mono', monospace; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
+        .station-frame { width: 90%; max-width: 600px; border: 2px solid var(--neon); padding: 25px; border-radius: 15px; background: #0a0a0a; box-shadow: 0 0 30px rgba(0, 255, 65, 0.2); }
+        .lcd { background: #000; border: 1px solid #222; padding: 20px; border-radius: 8px; margin: 15px 0; min-height: 120px; display: flex; flex-direction: column; justify-content: center; }
+        #text-output { font-size: 2.2rem; color: #fff; text-shadow: 0 0 10px var(--neon); word-break: break-all; text-align: center; }
+        #morse-viz { font-size: 1.2rem; color: var(--neon); opacity: 0.5; height: 1.5rem; text-align: center; }
+        .key-switch { width: 100%; height: 150px; background: #151515; border: 4px outset #333; color: var(--neon); font-size: 1.6rem; font-weight: bold; cursor: pointer; border-radius: 12px; -webkit-tap-highlight-color: transparent; }
+        .key-switch:active { background: #002200; border-style: inset; }
+        .meta { display: flex; justify-content: space-between; font-size: 0.7rem; color: #444; text-transform: uppercase; }
+    </style>
+</head>
+<body>
+
+<div class="station-frame">
+    <div class="meta">
+        <span>PH-NETWORK: ACTIVE</span>
+        <span>MODE: AUTO-SYNC</span>
+    </div>
+
+    <div class="lcd">
+        <div id="morse-viz"></div>
+        <div id="text-output">SYNCING...</div>
+    </div>
+
+    <button id="keyer" class="key-switch">TAP TO SEND WAVE</button>
+    
+    <div class="meta" style="margin-top:15px;">
+        <span id="status">SCANNING...</span>
+        <span id="peer-count">PEERS: 0</span>
+    </div>
+</div>
+
+<script>
+    const MORSE_MAP = { '.-':'A','-...':'B','-.-.':'C','-..':'D','.':'E','..-.':'F','--.':'G','....':'H','..':'I','.---':'J','-.-':'K','.-..':'L','--':'M','-.':'N','---':'O','.--.':'P','--.-':'Q','.-.':'R','...':'S','-':'T','..-':'U','...-':'V','.--':'W','-..-':'X','-.--':'Y','--..':'Z','-----':'0','.----':'1','..---':'2','...--':'3','....-':'4','.....':'5','/':' ' };
+
+    // --- AUTOMATIC LOBBY LOGIC ---
+    // Every station joins this "Channel" automatically
+    const CHANNEL = "PH_CIV_7040";
+    const myId = 'STN-' + Math.floor(Math.random() * 1000000);
+    const peer = new Peer(myId);
+    let connections = [];
+    let audioCtx;
+
+    // Use PubNub as a "Lobby" to tell everyone our Peer ID (Free Tier)
+    const pubnub = new PubNub({
+        publishKey: "pub-c-4b360f1c-76e3-4f9d-8d2a-464879203975", // Demo Key
+        subscribeKey: "sub-c-17988358-868d-11e5-89f4-0619f8945a4f", // Demo Key
+        uuid: myId
+    });
+
+    pubnub.subscribe({ channels: [CHANNEL] });
+    pubnub.addListener({
+        message: (m) => {
+            if (m.message.id !== myId && !connections.find(c => c.peer === m.message.id)) {
+                const conn = peer.connect(m.message.id);
+                setupReceiver(conn);
+            }
+        }
+    });
+
+    // Announce yourself every 5 seconds to anyone new
+    setInterval(() => {
+        pubnub.publish({ channel: CHANNEL, message: { id: myId } });
+    }, 5000);
+
+    peer.on('open', () => {
+        document.getElementById('text-output').innerText = "RX READY";
+        document.getElementById('status').innerText = "ONLINE";
+    });
+
+    peer.on('connection', (conn) => {
+        setupReceiver(conn);
+    });
+
+    function setupReceiver(conn) {
+        if (!connections.find(c => c.peer === conn.peer)) {
+            connections.push(conn);
+            document.getElementById('peer-count').innerText = "PEERS: " + connections.length;
+        }
+        conn.on('data', (data) => {
+            if (data.type === 'DN') { startTone(); } 
+            else { stopTone(); decode(data.dur); }
+        });
+    }
+
+    // --- SOUND & TRANSMIT ---
+    let osc, gain, startT, code = "", timer;
+    const key = document.getElementById('keyer');
+
+    function startTone() {
+        if(!audioCtx) audioCtx = new AudioContext();
+        osc = audioCtx.createOscillator();
+        gain = audioCtx.createGain();
+        osc.frequency.value = 750;
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start();
+    }
+
+    function stopTone() { if(osc) { osc.stop(); osc = null; } }
+
+    key.onmousedown = (e) => { e.preventDefault(); tx('DN'); };
+    key.onmouseup = (e) => { e.preventDefault(); tx('UP'); };
+    key.ontouchstart = (e) => { e.preventDefault(); tx('DN'); };
+    key.ontouchend = (e) => { e.preventDefault(); tx('UP'); };
+
+    function tx(action) {
+        if (action === 'DN') {
+            startTone(); startT = Date.now();
+            connections.forEach(c => c.send({type: 'DN'}));
+        } else {
+            stopTone(); const d = Date.now() - startT;
+            connections.forEach(c => c.send({type: 'UP', dur: d}));
+            decode(d);
+        }
+    }
+
+    function decode(dur) {
+        code += (dur > 180) ? "-" : ".";
+        document.getElementById('morse-viz').innerText = code;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            const char = MORSE_MAP[code] || "?";
+            const out = document.getElementById('text-output');
+            if (out.innerText === "RX READY") out.innerText = "";
+            out.innerText += char;
+            code = ""; document.getElementById('morse-viz').innerText = "";
+        }, 700);
+    }
+</script>
+</body>
+</html>
